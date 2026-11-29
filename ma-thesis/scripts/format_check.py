@@ -239,7 +239,7 @@ def check_refs(text, rep):
 
 def check_citation_section_rules(text, rep):
     """H13/H14/H15: يمنع الاستشهادات في الأقسام المحميّة وتكرار المصدر نفسه داخل فقرة قصيرة."""
-    protected = ("مشكلة", "المشكلة", "مقدمة", "المقدمة", "الاهمية", "الأهمية", "اهداف", "الأهداف", "اسئلة", "الأسئلة",
+    protected = ("مشكلة", "المشكلة", "الاهمية", "الأهمية", "اهداف", "الأهداف", "اسئلة", "الأسئلة",
                  "فرضيات", "الفرضيات", "الحدود", "حدود", "الخاتمة", "التوصيات", "ملخص")
     found = []
     repeated = []
@@ -275,6 +275,91 @@ def check_citation_section_rules(text, rep):
             ("%d فقرة كررت مرجعاً بعينه" % len(repeated))
             + (("؛ أمثلة: " + " | ".join(repeated[:3])) if repeated else ""),
             "H14")
+
+
+def check_project_writing_rules(text, kind, rep):
+    """H20/H21: المقدمة غير مرقمة الفقرات، وقسم الأسئلة لا يتجاوز السؤال الرئيس."""
+    secs = sections(text)
+
+    def full_section_body(section):
+        level, heading, _ = section
+        lines = text.splitlines()
+        start = None
+        for i, line in enumerate(lines):
+            match = re.match(r"^(#{1,6})\s+(.*)$", line)
+            if match and len(match.group(1)) == level and match.group(2).strip() == heading:
+                start = i
+                break
+        if start is None:
+            return section[2]
+        end = len(lines)
+        for i in range(start + 1, len(lines)):
+            match = re.match(r"^(#{1,6})\s+", lines[i])
+            if match and len(match.group(1)) <= level:
+                end = i
+                break
+        return "\n".join(lines[start + 1:end])
+
+    intro = next(
+        (s for s in secs if "مقدمه" in norm(s[1]).replace("ة", "ه")
+         and "ملخص" not in norm(s[1]) and len(norm(s[1])) < 40),
+        None,
+    )
+    if intro:
+        numbered = []
+        listed = []
+        for line_no, line in enumerate(full_section_body(intro).splitlines(), 1):
+            line = re.sub(r"^\s*#{1,6}\s*", "", line)
+            if re.match(r"^\s*(?:\d+|[٠-٩]+)\s*[.)\-–:]\s+\S|^\s*\(\s*(?:\d+|[٠-٩]+)\s*\)\s+\S", line):
+                numbered.append(line_no)
+            elif re.match(r"^\s*[-*+]\s+\S", line):
+                listed.append(line_no)
+        bad = numbered + listed
+        rep.add(
+            "ERROR" if bad else "OK",
+            "المقدمة غير المرقمة (H20)",
+            ("قائمة/فقرات مرقمة في متن المقدمة عند أسطرها الداخلية: "
+             + ", ".join(map(str, bad[:8]))) if bad
+            else "متن المقدمة لا يبدأ بفقرات مرقمة أو تعداد",
+            "H20; G06:385–395",
+        )
+
+    question_section = next(
+        (s for s in secs if any(term in norm(s[1]).replace("ة", "ه")
+                                for term in ("اسئله البحث", "تساؤلات البحث", "تساؤل البحث"))),
+        None,
+    )
+    if question_section:
+        body = full_section_body(question_section)
+        question_marks = len(re.findall(r"[؟?]", body))
+        subquestion_labels = re.search(
+            r"(?:ال)?اسئله?\s+(?:ال)?فرعيه|(?:ال)?تساؤلات\s+(?:ال)?فرعيه",
+            norm(text).replace("ة", "ه"),
+        )
+        list_lines = [
+            i for i, line in enumerate(body.splitlines(), 1)
+            if re.match(
+                r"^\s*(?:\d+|[٠-٩]+)\s*[.)\-–:]\s+\S|^\s*\(\s*(?:\d+|[٠-٩]+)\s*\)\s+\S|^\s*[-*+]\s+\S",
+                re.sub(r"^\s*#{1,6}\s*", "", line),
+            )
+        ]
+        placeholders = PLACE.search(body)
+        violations = []
+        if question_marks != 1:
+            violations.append("عدد علامات الاستفهام %d (المطلوب واحدة)" % question_marks)
+        if subquestion_labels:
+            violations.append("ورد تصريح بأسئلة فرعية")
+        if list_lines:
+            violations.append("قائمة/أسئلة مرقمة في أسطر: %s" % ", ".join(map(str, list_lines[:8])))
+        rep.add(
+            "WARN" if violations and placeholders else "ERROR" if violations else "OK",
+            "السؤال الرئيس وحده (H21)",
+            "; ".join(violations) if violations
+            else "يتضمن قسم الأسئلة سؤالاً واحداً ولا يسرد أسئلة فرعية",
+            "H21; G07:507–536",
+        )
+    elif kind in ("plan", "thesis"):
+        rep.add("WARN", "السؤال الرئيس وحده (H21)", "لم يُعثر على قسم أسئلة البحث في هذا الملف", "H21")
 
 
 def check_gap_protocol(text, kind, final, rep):
@@ -433,11 +518,13 @@ def main():
     check_title(text, a.title, rep)
     if a.kind == "plan":
         check_plan(text, rep)
+        check_project_writing_rules(text, a.kind, rep)
         check_quotes(text, rep); check_refs(text, rep)
     elif a.kind == "abstract":
         check_abstract(text, rep)
     else:
         check_chapters(text, rep); check_abstract(text, rep); check_tables_figures(text, rep)
+        check_project_writing_rules(text, a.kind, rep)
         check_quotes(text, rep); check_refs(text, rep)
         check_citation_section_rules(text, rep)
     if a.registry:

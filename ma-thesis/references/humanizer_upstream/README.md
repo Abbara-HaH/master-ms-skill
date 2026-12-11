@@ -200,7 +200,7 @@ The patterns are numbered by strength and frequency. The first five justify an e
 
 ## Version history
 
-See [CHANGELOG.md](CHANGELOG.md).
+See the [upstream release history](https://github.com/blader/humanizer/releases).
 
 ## License
 

@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "profile": "strict-masters-thesis-review",
+  "required_agents": ["critic", "integrity", "verifier"],
+  "parallel": true,
+  "critic_criteria": 11,
+  "review_scope": "complete-current-document",
+  "stale_when_changed": ["document", "citation-inventory", "project-passport-inputs", "plugin-policy", "runtime-config"],
+  "missing_agent_policy": "block-review-and-gate",
+  "gate_policy": "block-on-open-critical-or-major-or-integrity-blocked",
+  "max_reply_rounds": 2,
+  "consistency_target": "same-policy-and-evidence-based-findings; not identical wording"
+}

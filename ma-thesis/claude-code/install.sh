@@ -3,7 +3,7 @@
 # الاستخدام:  bash claude-code/install.sh [--uninstall] [--project]
 #   --project  يثبّت في ./.claude بدل ~/.claude (للمشروع الحالي فقط)
 #   CLAUDE_HOME=/مسار يغيّر الجذر (للاختبار)
-# يولّد ملفات الوكلاء الفرعيين من agents/*.md بإضافة frontmatter فقط؛ الأصول تبقى حرفية.
+# ينسخ ملفات الوكلاء مع frontmatter المسجل كما هو؛ الأصول تبقى موحدة بين الإضافة والتثبيت المستقل.
 set -euo pipefail
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ROOT="${CLAUDE_HOME:-$HOME/.claude}"
@@ -27,12 +27,12 @@ rm -rf "$SK/.git" "$SK/TESTS.md.bak" 2>/dev/null || true
 find "$SK" -name __pycache__ -prune -exec rm -rf {} + 2>/dev/null || true
 chmod a-w "$SK"/references/guide/G*.md "$SK"/references/humanizer_upstream/{SKILL.upstream.md,LICENSE,README.md}
 
-gen() {  # الاسم | الوصف | الأدوات | ملف المصدر
-  { printf -- '---\nname: %s\ndescription: "%s"\ntools: %s\n---\n' "$1" "$2" "$3"; cat "$SRC/agents/$4.md"; } > "$AG/$1.md"
+gen() {  # اسم ملف الوكيل | ملف المصدر
+  cp "$SRC/agents/$2.md" "$AG/$1.md"
 }
-gen ma-thesis-verifier  "يتحقق من مرجع بحثي وادعاء منسوب إليه (V1–V6) ويعيد JSON بحالة المصدر. استدعِه من ma-thesis فقط، بمرجع وادعاء دون المسودة." "WebSearch, WebFetch, Read" verifier
-gen ma-thesis-critic    "لجنة مناقشة صارمة: ينقد نص أطروحة علمياً ومنهجياً ويعيد اعتراضات JSON مرتبة بالخطورة. استدعِه من ma-thesis review دون المحادثة." "Read" critic
-gen ma-thesis-integrity "يفحص نزاهة نص أطروحة (M1–M7 وسلسلة T1) ويعيد حكم CLEAR/SUSPECTED/BLOCKED بـJSON. استدعِه عند بوابتي G-A وG-B." "Read" integrity
+gen ma-thesis-verifier verifier
+gen ma-thesis-critic critic
+gen ma-thesis-integrity integrity
 
 python3 "$SK/scripts/guide_verify.py" "$SK" >/dev/null && echo "✔ الدليل مطابق للأصل في الموضع الجديد"
 echo "✔ المهارة: $SK"

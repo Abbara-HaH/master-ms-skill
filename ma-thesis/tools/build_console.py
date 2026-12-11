@@ -2,7 +2,18 @@
 """يبني صفحة وحدة الوكلاء بحقن agents/*.md حرفياً (prompt = محتوى الملف). الاستخدام: build_console.py OUT.html"""
 import json, pathlib, sys
 root = pathlib.Path(__file__).resolve().parent.parent
-agents = {n: (root / "agents" / (n + ".md")).read_text(encoding="utf-8") for n in ("critic", "integrity", "verifier")}
+
+def prompt_text(path):
+    text = path.read_text(encoding="utf-8")
+    if text.startswith("---\n"):
+        _, _, remainder = text.partition("\n---\n")
+        if not remainder:
+            raise ValueError(f"agent frontmatter is not closed: {path}")
+        return remainder.lstrip("\n")
+    return text
+
+
+agents = {n: prompt_text(root / "agents" / (n + ".md")) for n in ("critic", "integrity", "verifier")}
 tpl = (root / "tools" / "agents_console_template.html").read_text(encoding="utf-8")
 assert "/*AGENTS*/{}" in tpl
 payload = json.dumps(agents, ensure_ascii=False).replace("</", "<\\/")

@@ -334,7 +334,7 @@ def check_project_writing_rules(text, kind, rep):
         question_marks = len(re.findall(r"[؟?]", body))
         subquestion_labels = re.search(
             r"(?:ال)?اسئله?\s+(?:ال)?فرعيه|(?:ال)?تساؤلات\s+(?:ال)?فرعيه",
-            norm(text).replace("ة", "ه"),
+            norm(body).replace("ة", "ه"),
         )
         list_lines = [
             i for i, line in enumerate(body.splitlines(), 1)

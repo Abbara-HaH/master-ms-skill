@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """فحص عقود وكلاء ma-thesis بصيغة JSON ثابتة دون تشغيل خدمة خارجية."""
+import argparse
 import json
 import pathlib
 import sys
@@ -61,6 +62,7 @@ CASES = [
 ]
 
 def main():
+    argparse.ArgumentParser(description=__doc__).parse_args()
     failures = []
     for name, obj, checker in CASES:
         try:

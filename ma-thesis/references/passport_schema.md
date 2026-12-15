@@ -44,7 +44,7 @@ passport/
 | `data_registry` | كائن | `D01…` | **ما قدمه الباحث فقط (H2):** `{label, value|file, provided_on, source_file, note}`. ملخصات مجمَّعة لا بيانات مستجيبين؛ لا بريد ولا هاتف ولا أسماء |
 | `audit_log` | قائمة | — | سجل تلقائي لكل كتابة: `{t, action, detail}`؛ **لا يُحذف منه** |
 
-## الأوامر (`python3 scripts/passport.py --dir passport …`)
+## الأوامر (`python3 "${CLAUDE_SKILL_DIR}/scripts/passport.py" --dir passport …` في Claude Code)
 
 `init · show · meta · read · write · del · append · draft save|list|get · validate · rehash --confirm · pack · unpack`
 

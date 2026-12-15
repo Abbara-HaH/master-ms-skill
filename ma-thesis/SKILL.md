@@ -7,9 +7,11 @@ description: "مهارة عربية لكتابة وتدقيق أطروحات ا�
 
 الأمر: `/ma-thesis [وضع] [وسائط]`. الباحث هو المؤلف والمسؤول عن كل ادعاء؛ الأداة تساعد ولا تحلّ محله. دليل المعهد (`references/guide/`، للقراءة فقط) هو المرجع الأول والملزم للهيكل والترتيب والتوثيق. الرسالة الكاملة التي اعتمدها الباحث مرجع ثانٍ لتحليل بناء الفقرات والفصول والاستفادة من الأنماط المتوافقة مع الدليل؛ لا تتقدم عليه عند التعارض.
 
+في Claude Code شغّل سكربتات هذه المهارة بمسار `${CLAUDE_SKILL_DIR}/scripts/...` كي تعمل من مجلد مشروع الباحث، لا من مجلد التثبيت. المسودات والجواز يُحفظان في مجلد المشروع الحالي، ولا تُكتب ملفات الباحث داخل مجلد المهارة.
+
 ## ابدأ بهذا
 
-1. اقرأ `passport/index.json` في مجلد عمل الباحث إن وُجد (`python3 scripts/passport.py show`). غيابه ← S0.
+1. اقرأ `passport/index.json` في مجلد عمل الباحث إن وُجد (`python3 "${CLAUDE_SKILL_DIR}/scripts/passport.py" --dir passport show`). غيابه ← S0.
 2. **S0:** اسأل التخصص ونوع الدراسة (كمية/نوعية/مختلطة/نظرية) لأنه يحدد أي فقرات الدليل تنطبق؛ ثم `passport.py init`. **ذكّر مرة واحدة** بمراجعة سياسة المعهد في استعمال أدوات الذكاء الاصطناعي، وبأن الأداة لا تضمن اجتياز أي كاشف (H12).
 3. حمّل ملف القسم المعني من الدليل (الخريطة في `references/GUIDE_INDEX.md`) ومعه `rules_core.md` عند الحاجة، ثم حمّل `templates/full_thesis_outline.md` لربط متطلبات الدليل بالأنماط الثانوية المستخلصة من الرسالة الكاملة.
 
@@ -121,7 +123,7 @@ S0 الإعداد ← S1 العنوان ← S2 المخطط ← S3 الفصل ا
 
 ## الجواز (اقتصاد التوكن)
 
-`python3 scripts/passport.py --dir passport …` : `init show meta read write del append draft validate rehash pack unpack`. اقرأ الشظايا **بالمفتاح فقط**. `validate` يرفض أي ادعاء إلى مصدر غير `verified`. التسليم: `pack` ثم أداة تسليم الملفات؛ الاستئناف: `load` ← `unpack` ← `validate`. التفاصيل: `references/passport_schema.md`.
+`python3 "${CLAUDE_SKILL_DIR}/scripts/passport.py" --dir passport …` : `init show meta read write del append draft validate rehash pack unpack`. اقرأ الشظايا **بالمفتاح فقط**. `validate` يرفض أي ادعاء إلى مصدر غير `verified`. التسليم: `pack` ثم أداة تسليم الملفات؛ الاستئناف: `load` ← `unpack` ← `validate`. التفاصيل: `references/passport_schema.md`.
 
 ## المخرجات
 

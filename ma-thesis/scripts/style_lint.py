@@ -119,7 +119,7 @@ def skip_section(sec):
 
 
 # ------------------------------------------------------------------ الفحص
-def lint(text, rules, profile=None):
+def lint(text, rules, profile=None, kind="thesis"):
     th = rules["thresholds"]
     flags, info = [], collections.Counter()
     pc = rules["protected_scope"]
@@ -199,9 +199,10 @@ def lint(text, rules, profile=None):
         nm, idx = norm_map(masked)
         nm_nocite = mask(nm, [cit_re.pattern])  # للأنماط التي يربكها التوثيق
         # الضمائر (G03:182)
-        for r, src in pron:
-            for m in r.finditer(nm_nocite):
-                add("ضمير متكلم/مخاطب (G03:182)", 0, rules["person_pronouns"]["level"], b, snippet(masked, idx, m.start(), m.end()))
+        if kind != "instrument":
+            for r, src in pron:
+                for m in r.finditer(nm_nocite):
+                    add("ضمير متكلم/مخاطب (G03:182)", 0, rules["person_pronouns"]["level"], b, snippet(masked, idx, m.start(), m.end()))
         # العبارات الممنوعة (طبقة 2)
         sents = sentences(nm)
         last_s = sents[-1] if sents else None
@@ -483,6 +484,8 @@ def main():
     ap.add_argument("--calibrate")
     ap.add_argument("--out")
     ap.add_argument("--compare", nargs=2, metavar=("ORIGINAL", "REVISED"))
+    ap.add_argument("--kind", choices=("thesis", "instrument"), default="thesis",
+                    help="instrument exempts questionnaire text from thesis-narration pronoun rules")
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args()
     try:
@@ -506,7 +509,7 @@ def main():
         if not a.file:
             ap.error("مطلوب ملف النص")
         prof = json.loads(pathlib.Path(a.profile).read_text(encoding="utf-8")) if a.profile else None
-        r = lint(pathlib.Path(a.file).read_text(encoding="utf-8"), rules, prof)
+        r = lint(pathlib.Path(a.file).read_text(encoding="utf-8"), rules, prof, a.kind)
         print(json.dumps(r, ensure_ascii=False, indent=1)) if a.json else print_lint(r)
         return 1 if r["red"] else 0
     except FileNotFoundError as e:

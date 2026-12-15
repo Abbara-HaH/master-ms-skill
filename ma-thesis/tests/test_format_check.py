@@ -33,7 +33,7 @@ class CitationSectionRulesTests(unittest.TestCase):
             "## دراسات عربية\nعرض دراسة (باحث، 2020، 5).\n",
             report,
         )
-        item = next(result for result in report.items if result["check"] == "استشهادات الفصل الأول (H19)")
+        item = next(result for result in report.items if result["check"] == "استشهادات الفصل الأول (H23)")
         self.assertEqual(item["level"], "OK")
         report = Rep()
         check_citation_section_rules(
@@ -43,9 +43,21 @@ class CitationSectionRulesTests(unittest.TestCase):
             "## دراسات عربية\nعرض دراسة (كاتب، 2021، 8).\n",
             report,
         )
-        item = next(result for result in report.items if result["check"] == "استشهادات الفصل الأول (H19)")
+        item = next(result for result in report.items if result["check"] == "استشهادات الفصل الأول (H23)")
         self.assertEqual(item["level"], "WARN")
         self.assertIn("1 استشهاداً", item["msg"])
+
+    def test_reference_list_is_not_counted_as_chapter_one_citations(self):
+        report = Rep()
+        check_citation_section_rules(
+            "# الفصل الأول: الإطار المنهجي\n"
+            "## 1 مقدمة البحث\nمقدمة قصيرة.\n"
+            "## 9 المراجع\nباحث (2020، ص 5). عنوان المصدر.\n"
+            "# الفصل الثاني: دراسات سابقة\n",
+            report,
+        )
+        item = next(result for result in report.items if result["check"] == "استشهادات الفصل الأول (H23)")
+        self.assertEqual(item["level"], "OK")
 
     def test_problem_section_cannot_cite_a_source(self):
         item = self.check_h13("# الفصل الأول\n## 2 مشكلة البحث\nتستند المشكلة إلى (باحث، 2020، 5).")

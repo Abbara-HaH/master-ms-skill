@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""يبني صفحة وحدة الوكلاء بحقن agents/*.md حرفياً (prompt = محتوى الملف)."""
+"""يبني صفحة وحدة الوكلاء مع حذف frontmatter وإضافة عنوان الدور لكل وكيل."""
 import argparse
 import json
 import pathlib
@@ -12,10 +12,17 @@ def main():
     ap.add_argument("output", nargs="?", default="agents_console.html",
                     help="مسار صفحة HTML الناتجة (الافتراضي: agents_console.html)")
     output = pathlib.Path(ap.parse_args().output)
-    agents = {
-        name: (root / "agents" / (name + ".md")).read_text(encoding="utf-8")
-        for name in ("critic", "integrity", "verifier")
-    }
+    labels = {"critic": "الناقد", "integrity": "النزاهة", "verifier": "المتحقق"}
+    agents = {}
+    for name, label in labels.items():
+        lines = (root / "agents" / (name + ".md")).read_text(encoding="utf-8").splitlines()
+        if lines and lines[0].strip() == "---":
+            try:
+                end = lines.index("---", 1)
+            except ValueError as exc:
+                raise ValueError("frontmatter غير مغلق في agents/%s.md" % name) from exc
+            lines = lines[end + 1:]
+        agents[name] = "# الوكيل: %s (%s)\n\n%s" % (label, name, "\n".join(lines).lstrip())
     template = (root / "tools" / "agents_console_template.html").read_text(encoding="utf-8")
     marker = "/*AGENTS*/{}"
     if marker not in template:

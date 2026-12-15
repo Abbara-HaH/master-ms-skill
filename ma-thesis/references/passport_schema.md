@@ -8,7 +8,8 @@
 passport/
   index.json          ← يُحمَّل دائماً (صغير)
   sources.json  lit_cards.json  claims.json  decisions.json  style_profile.json
-  learned_rules.json  corrections_log.json  data_registry.json  audit_log.json
+  learned_rules.json  proposed_rules.json  corrections_log.json  data_registry.json  audit_log.json
+  request_log.json  session_state.json
   drafts/<اسم>.v<N>.md
 ```
 
@@ -40,31 +41,42 @@ passport/
 | `decisions` | قائمة | — | `{t, stage, decision, by:"user"}`: موافقات البوابات، استثناءات H7/الكلاسيكي، قرارات الباحث المنهجية |
 | `style_profile` | كائن | — | مخرج `style_lint --calibrate` + `notes` + `approved_by_user` |
 | `learned_rules` | كائن | `R01…` | `rule`, `scope`, `evidence` (مفاتيح من corrections_log), **`approved_by_user:true`** |
-| `corrections_log` | قائمة | — | `{t, kind:"language|method|citation", before, after, rule, accepted}` |
+| `proposed_rules` | كائن | `R01…` | قواعد غير مفعّلة، `approved_by_user:false`، و`evidence` لا يشير إلا لتصحيحات مقبولة غير مستبدلة |
+| `corrections_log` | قائمة | — | `{t, kind:"language|method|citation", before, after, rule, accepted}`؛ يمكن إضافة حدث `{kind:"supersede", supersedes:[N], reason}` دون حذف التاريخ |
 | `data_registry` | كائن | `D01…` | **ما قدمه الباحث فقط (H2):** `{label, value|file, provided_on, source_file, note}`. ملخصات مجمَّعة لا بيانات مستجيبين؛ لا بريد ولا هاتف ولا أسماء |
 | `audit_log` | قائمة | — | سجل تلقائي لكل كتابة: `{t, action, detail}`؛ **لا يُحذف منه** |
+| `request_log` | قائمة | `id` | `{t,title,details,status}`: عنوان الطلب والتفاصيل والحالة؛ لا تُعد موافقة أو قراراً منهجياً |
+| `session_state` | كائن | — | `{plugin_version,policy_sha256,project_title,study_type,discipline,project_stage,checked_at}`: بصمة حداثة الجلسة والإضافة ونوع الدراسة |
 
 ## الأوامر (`python3 "${CLAUDE_SKILL_DIR}/scripts/passport.py" --dir passport …` في Claude Code)
 
-`init · show · meta · read · write · del · append · draft save|list|get · validate · rehash --confirm · pack · unpack`
+`init · show · meta · read · write · del · append · request add|list · draft save|list|get · validate · rehash --confirm · pack · restore · learn · review-log`
 
 - **كتابة ذرّية** (ملف مؤقت + `os.replace`) وقفل بملف؛ **sha256 لكل شظية ومسودة** في الفهرس.
 - `--expect-version N` يرفض الكتابة بخروج 3 إن تغيّر الإصدار (تعارض).
 - `validate` يفشل (خروج 1) في: هاش لا يطابق (تعديل يدوي)، JSON تالف، مخطط غير مدعوم، مفتاح محظور (`password/secret/token/api_key`)، بريد إلكتروني في data_registry/decisions/claims، **ادعاء `cited` إلى مصدر غير `verified`** (H1)، ادعاء بلا صفحة، **ادعاء `data` بلا إدخال في data_registry** (H2)، قاعدة متعلَّمة بلا موافقة، بطاقة بمصدر غير موجود، `verified` بلا (title, authors, year, pdf_url, evidence_pages).
 - **مرشّح سياسة المصدر (H7) آلي:** `write sources` و`validate` يرفضان `verified` لمصدر نطاقه ويكيبيديا/مدونات/منصات تواصل/مواقع تعليمية عامة، أو رسالة `thesis_level=diploma`، أو `type=web` بناشر `publisher_class` ليس جامعة/مركز أبحاث/جهة رسمية/دولية. القائمة في `scripts/passport.py` (BLOCKED_HOSTS) **[اجتهاد]** وهي مرشّح أولي فقط؛ الحكم النهائي للمتحقق (V6).
-- `pack` يتحقق أولاً ثم يضغط (index + شظايا + مسودات فقط)؛ `unpack` يرفض أي اسم خارج القائمة المسموحة أو يحوي `..` أو مساراً مطلقاً (**حماية zip-slip**) ثم يعيد `validate`.
+- `pack` يتحقق أولاً ثم يضغط (index + شظايا + مسودات فقط). عند اجتياز G-A أو G-B ينشئ `meta` أرشيفاً تلقائياً في `outputs/`؛ افتراض أن مجلد العمل دائم غير آمن. `restore ARCHIVE.zip --dir passport` يستعيد إلى مجلد جديد/فارغ، يرفض المسارات والروابط الرمزية والأسماء المكررة، ويتحقق من الجواز في مجلد مؤقت قبل تثبيته. أبقِ الأرشيف المسلّم خارج مجلد العمل وارفعه في الجلسة التالية.
 - عند جواز تالف أو بإصدار آخر: `validate` يفشل، تُعرض الأجزاء السليمة، **ولا تُصلَح الشظايا يدوياً دون تأكيد الباحث**؛ `rehash --confirm` لقبول تعديل يدوي واعٍ ويُسجَّل.
 
 ## التعلم المستمر
 
-لا يتغير النموذج؛ **يتعلم الجواز**. بعد تصحيحات متكررة من النوع نفسه (مثلاً: حذف «علاوة على ذلك» ثلاث مرات) تقترح الأداة قاعدة وتعرضها **كما ستُحفظ حرفياً**:
+لا يتغير النموذج؛ **يتعلم الجواز**. بعد تصحيحات متكررة من النوع نفسه (مثلاً: حذف «علاوة على ذلك» ثلاث مرات) تُسجّل القاعدة أولاً في `proposed_rules.json` ولا تُطبّقها أي مرحلة. لا يقبل الاقتراح دليلاً من تصحيح `accepted:false` أو تصحيح مستبدل. مثال CLI:
 
 ```
-[مقترح قاعدة R03] النطاق: كل الأقسام — النص: «يُحذف "علاوة على ذلك" في بداية الجملة» — الأدلة: corrections_log #12,#15,#19
-هل تعتمدها؟ (نعم / لا / عدّل)
+python3 scripts/passport.py --dir passport learn --propose R03 \
+  --rule 'حذف عبارة علاوة على ذلك في بداية الجملة' --scope 'كل الأقسام' \
+  --evidence 12 --evidence 15 --evidence 19
+python3 scripts/passport.py --dir passport learn --approve R03
 ```
 
-لا تُحفظ في `learned_rules` قبل «نعم»، ويُسجَّل القرار في `decisions` والتصحيحات في `corrections_log`. وتُقرأ القواعد المعتمدة وحدها عند الكتابة اللاحقة، **ولا تتقدم على H1–H19 أو الدليل**.
+الاعتماد يتطلب قراراً صريحاً من الباحث؛ ينقل القاعدة إلى `learned_rules` ويسجل القرار في `decisions` و`audit_log`. التعديلات المرفوضة لا تُستعمل كدليل، ويمكن استبدال إدخال دون محوه: `learn --supersede 12 --reason 'اختار الباحث الإبقاء على الصياغة'`. وتُقرأ القواعد المعتمدة وحدها عند الكتابة اللاحقة، **ولا تتقدم على H1–H23 أو الدليل**.
+
+قد تبقى سجلات المراجعة اليدوية غير المعزولة القديمة في `audit_log` للتاريخ (`review-log --isolated false`)، لكنها **لا تثبت تشغيل الوكلاء ولا تجتاز بوابة المراجعة**. المراجعات الحالية تتطلب `review_run.py` وتقارير الوكلاء الثلاثة.
+
+تُخزَّن تقارير المراجعة JSON في `reviews/<run-id>/<agent>.json`، وتُدرج في أرشيف `pack` وتعود عند `restore`. يحفظ `audit_log` بصمة كل تقرير وملخصاً للحالة، بينما يبقى نص التقرير الكامل في ملفات المراجعة.
+
+لا يقبل `passport.py meta --set gate.G-A=passed` أو `gate.G-B=passed` دون تشغيل `review_run.py` مكتمل مربوط بالبوابة وبنسخة مسودة محفوظة، مع تقارير الوكلاء الثلاثة التي تطابق بصماتها. أي نسخة جديدة لا تطابق المسودة التي راجعتها اللجنة تتطلب تشغيل مراجعة جديد.
 
 ## التخزين والتسليم
 

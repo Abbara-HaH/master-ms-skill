@@ -4,6 +4,8 @@
 
 نفّذ الأوامر من جذر المستودع:
 
+## المهارة المستقلة
+
 ```bash
 bash ma-thesis/claude-code/install.sh --help
 bash ma-thesis/claude-code/install.sh

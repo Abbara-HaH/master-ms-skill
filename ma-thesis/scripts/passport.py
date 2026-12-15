@@ -13,17 +13,19 @@
   draft save NAME --file F [--note N] | list | get NAME [--version N]
   validate                              يفحص الهاش والمخطط والادعاءات (رمز خروج 1 عند الفشل)
   rehash --confirm                      يقبل تعديلاً يدوياً (يُسجَّل في audit_log)
-  pack OUT.zip [--force]   |   unpack ZIP --dir DIR [--force]
+  pack OUT.zip [--force]   |   restore ZIP --dir DIR
+  learn (--propose ID --rule TEXT --scope SCOPE --evidence N... | --approve ID | --supersede N... --reason TEXT)
 
 رموز الخروج: 0 نجاح، 1 فشل تحقق، 2 خطأ استخدام، 3 تعارض إصدار.
 الجواز لا يحوي كلمات مرور ولا بيانات شخصية للمستجيبين؛ المعطيات الطويلة تُلخَّص ويبقى الأصل ملفاً مستقلاً.
 """
-import argparse, contextlib, datetime, hashlib, json, os, pathlib, re, sys, tempfile, time, zipfile
+import argparse, contextlib, datetime, hashlib, json, os, pathlib, re, shutil, sys, tempfile, time, zipfile
 
 SCHEMA = 1
 FRAGMENTS = {  # اسم → نوع الحاوية
     "sources": dict, "lit_cards": dict, "claims": dict, "decisions": list, "style_profile": dict,
-    "learned_rules": dict, "corrections_log": list, "data_registry": dict, "audit_log": list,
+    "learned_rules": dict, "proposed_rules": dict, "corrections_log": list, "data_registry": dict, "audit_log": list,
+    "request_log": list, "session_state": dict,
 }
 SOURCE_STATUS = {"verified", "partial", "needs_user_text", "unverifiable", "rejected", "candidate"}
 STAGES = ["S0", "S1", "S2", "S3", "S4", "S5", "G-A", "S6", "S7", "S8", "G-B", "S9"]
@@ -83,6 +85,22 @@ def gate_passed_by_user(decisions, gate):
                 and d.get("by") == "user"):
             return True
     return False
+
+
+def passport_inputs_sha(p, idx):
+    identity = {
+        key: idx.get(key)
+        for key in ("schema", "title", "study_type", "discipline", "stage", "gates", "source_weights", "drafts")
+    }
+    input_hashes = {}
+    input_hashes["project_identity"] = sha(
+        json.dumps(identity, sort_keys=True, ensure_ascii=False).encode("utf-8")
+    )
+    for name in ("sources.json", "claims.json", "data_registry.json", "decisions.json",
+                 "request_log.json", "session_state.json"):
+        path = p.root / name
+        input_hashes[name] = sha(path.read_bytes()) if path.is_file() else "missing"
+    return sha(json.dumps(input_hashes, sort_keys=True).encode("utf-8"))
 
 
 def sha(b):
@@ -198,12 +216,12 @@ class Passport:
 # ----------------------------------------------------------------- الأوامر
 def cmd_init(p, a):
     p.root.mkdir(parents=True, exist_ok=True)
-    if p.ipath.exists():
-        raise PassportError("الجواز موجود؛ لن يُستبدل")
-    idx = {"schema": SCHEMA, "title": a.title, "study_type": a.type, "discipline": a.discipline or "", "stage": "S0",
-           "created": now(), "updated": now(), "fragments": {}, "drafts": [], "gates": {}, "notes": {},
-           "source_weights": {"institute_guide": 40, "complete_thesis": 40, "partial_thesis": 20}}
     with lock(p.root):
+        if p.ipath.exists():
+            raise PassportError("الجواز موجود؛ لن يُستبدل")
+        idx = {"schema": SCHEMA, "title": a.title, "study_type": a.type, "discipline": a.discipline or "", "stage": "S0",
+               "created": now(), "updated": now(), "fragments": {}, "drafts": [], "gates": {}, "notes": {},
+               "source_weights": {"institute_guide": 40, "complete_thesis": 40, "partial_thesis": 20}}
         for n, t in FRAGMENTS.items():
             p.store(idx, n, t())
         p.log(idx, "init", {"title": a.title, "type": a.type})
@@ -219,9 +237,71 @@ def cmd_show(p, a):
     print("المسودات:", [(d["name"], "v%d" % d["version"]) for d in idx["drafts"]])
 
 
+def require_completed_review(p, idx, gate):
+    events = p.load("audit_log")
+    completed = [
+        event["detail"] for event in events
+        if isinstance(event, dict)
+        and event.get("action") == "review_run_completed"
+        and isinstance(event.get("detail"), dict)
+        and event["detail"].get("gate") == gate
+    ]
+    if not completed:
+        raise PassportError("لا يمكن اجتياز %s دون تشغيل مكتمل للوكلاء الثلاثة على نسخة محفوظة" % gate, 1)
+    review = completed[-1]
+    required_agents = {"critic", "integrity", "verifier"}
+    if review.get("status") != "all_agents_completed" or set(review.get("agents", {})) != required_agents:
+        raise PassportError("سجل مراجعة %s لا يثبت اكتمال الوكلاء الثلاثة" % gate, 1)
+    drafts = [
+        draft for draft in idx.get("drafts", [])
+        if draft.get("name") == review.get("draft_name")
+        and draft.get("version") == review.get("draft_version")
+        and draft.get("sha256") == review.get("draft_sha256")
+    ]
+    if not drafts:
+        raise PassportError("نسخة المراجعة المحفوظة تغيرت؛ أعد تشغيل لجنة %s" % gate, 1)
+    current_inputs_sha = passport_inputs_sha(p, idx)
+    if current_inputs_sha != review.get("passport_inputs_sha256"):
+        raise PassportError("مدخلات الجواز تغيرت بعد تشغيل مراجعة %s؛ أعد تشغيل اللجنة" % gate, 1)
+    reports = review.get("reports", {})
+    if set(reports) != required_agents:
+        raise PassportError("تقارير الوكلاء غير مكتملة في مراجعة %s" % gate, 1)
+    for agent, report in reports.items():
+        member = report.get("path", "")
+        if not safe_member(member) or not member.startswith("reviews/"):
+            raise PassportError("مسار تقرير %s غير صالح" % agent, 1)
+        path = p.root / member
+        if not path.is_file() or sha(path.read_bytes()) != report.get("sha256"):
+            raise PassportError("تقرير %s مفقود أو تغير؛ لا يمكن اجتياز %s" % (agent, gate), 1)
+    critic_path = p.root / reports["critic"]["path"]
+    integrity_path = p.root / reports["integrity"]["path"]
+    try:
+        critic_report = json.loads(critic_path.read_text(encoding="utf-8"))
+        integrity_report = json.loads(integrity_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise PassportError("تقرير لجنة %s غير صالح JSON: %s" % (gate, exc), 1)
+    unresolved = [
+        item.get("id") for item in critic_report.get("objections", [])
+        if isinstance(item, dict) and item.get("severity") in ("critical", "major")
+    ]
+    unassessed = [
+        item.get("criterion") for item in critic_report.get("coverage", [])
+        if isinstance(item, dict) and item.get("status") == "not_assessable"
+    ]
+    if unresolved:
+        raise PassportError("لا تجتاز بوابة %s لاعتراضات ناقد حرجية/رئيسية: %s" %
+                            (gate, "، ".join(str(i) for i in unresolved)), 1)
+    if unassessed:
+        raise PassportError("لا تجتاز بوابة %s مع معايير ناقد غير قابلة للتقييم: %s" %
+                            (gate, "، ".join(str(i) for i in unassessed)), 1)
+    if integrity_report.get("verdict") == "BLOCKED":
+        raise PassportError("لا تجتاز بوابة %s وحكم النزاهة BLOCKED" % gate, 1)
+
+
 def cmd_meta(p, a):
     with lock(p.root):
         idx = p.index()
+        passed_gates = []
         for kv in a.set or []:
             k, _, v = kv.partition("=")
             if k == "stage" and v not in STAGES:
@@ -249,6 +329,9 @@ def cmd_meta(p, a):
                     decisions = p.load("decisions")
                     if not gate_passed_by_user(decisions, gate):
                         raise PassportError("بوابة %s تحتاج قرار الباحث المسجّل gate:%s:passed" % (gate, gate), 1)
+                    require_completed_review(p, idx, gate)
+                    if idx["gates"].get(gate) != "passed":
+                        passed_gates.append(gate)
             if k in ("title", "study_type", "discipline", "stage"):
                 idx[k] = v
             elif k.startswith("gate."):
@@ -260,6 +343,15 @@ def cmd_meta(p, a):
         if a.set:
             p.log(idx, "meta", a.set)
             p.save_index(idx)
+        for gate in passed_gates:
+            archive_dir = pathlib.Path(a.archive_dir)
+            archive_name = "passport_%s_%s.zip" % (
+                gate.replace("-", ""),
+                datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%S%fZ"),
+            )
+            archive = archive_dir / archive_name
+            archive.parent.mkdir(parents=True, exist_ok=True)
+            cmd_pack(p, argparse.Namespace(out=str(archive), force=False))
     print(json.dumps({k: idx[k] for k in ("title", "study_type", "discipline", "stage", "gates", "notes", "source_weights")}, ensure_ascii=False, indent=1))
 
 
@@ -363,11 +455,138 @@ def cmd_append(p, a):
     print("أُضيف إلى", a.frag)
 
 
+def cmd_request(p, a):
+    with lock(p.root):
+        idx = p.index()
+        requests = p.load("request_log")
+        if a.sub == "list":
+            print(json.dumps(requests, ensure_ascii=False, indent=1))
+            return
+        entry = {
+            "id": max((r.get("id", 0) for r in requests if isinstance(r, dict)), default=0) + 1,
+            "t": now(),
+            "title": a.title.strip(),
+            "details": a.details.strip(),
+            "status": a.status,
+        }
+        if not entry["title"] or not entry["details"]:
+            raise PassportError("عنوان الطلب وتفاصيله مطلوبان ولا يجوز أن يكونا فارغين", 2)
+        requests.append(entry)
+        p.store(idx, "request_log", requests)
+        p.log(idx, "request_saved", {"id": entry["id"], "title": entry["title"], "status": entry["status"]})
+        p.save_index(idx)
+    print(json.dumps(entry, ensure_ascii=False, indent=1))
+
+
+def active_correction_indices(corrections):
+    superseded = set()
+    for entry in corrections:
+        if isinstance(entry, dict):
+            targets = entry.get("supersedes", [])
+            if isinstance(targets, list):
+                superseded.update(i for i in targets if isinstance(i, int))
+    return {
+        i for i, entry in enumerate(corrections, 1)
+        if i not in superseded and isinstance(entry, dict) and entry.get("accepted") is True
+    }
+
+
+def cmd_learn(p, a):
+    with lock(p.root):
+        idx = p.index()
+        proposals = p.load("proposed_rules")
+        learned = p.load("learned_rules")
+        corrections = p.load("corrections_log")
+        decisions = p.load("decisions")
+        if a.propose:
+            if not a.rule or not a.scope or not a.evidence:
+                raise PassportError("--propose يتطلب --rule و--scope ودليلاً مقبولاً واحداً على الأقل")
+            if a.propose in proposals or a.propose in learned:
+                raise PassportError("المعرف موجود مسبقاً: " + a.propose, 1)
+            active = active_correction_indices(corrections)
+            try:
+                evidence = sorted(set(int(value) for value in a.evidence))
+            except ValueError:
+                raise PassportError("أرقام evidence يجب أن تكون أعداداً صحيحة")
+            if not evidence or any(number not in active for number in evidence):
+                raise PassportError("الأدلة يجب أن تشير إلى تصحيحات مقبولة وغير مستبدلة فقط", 1)
+            proposals[a.propose] = {
+                "rule": a.rule,
+                "scope": a.scope,
+                "evidence": evidence,
+                "proposed_at": now(),
+                "approved_by_user": False,
+            }
+            p.store(idx, "proposed_rules", proposals)
+            p.log(idx, "learn_propose", {"id": a.propose, "evidence": evidence})
+        elif a.approve:
+            proposal = proposals.get(a.approve)
+            if not proposal:
+                raise PassportError("القاعدة المقترحة غير موجودة: " + a.approve, 1)
+            if a.approve in learned:
+                raise PassportError("القاعدة معتمدة مسبقاً: " + a.approve, 1)
+            active = active_correction_indices(corrections)
+            evidence = proposal.get("evidence", [])
+            if not evidence or any(number not in active for number in evidence):
+                raise PassportError("لا يمكن اعتماد القاعدة: بعض أدلتها مرفوضة أو مستبدلة", 1)
+            learned[a.approve] = {
+                "rule": proposal["rule"],
+                "scope": proposal["scope"],
+                "evidence": evidence,
+                "approved_by_user": True,
+                "approved_at": now(),
+            }
+            del proposals[a.approve]
+            decisions.append({
+                "t": now(), "stage": idx.get("stage", "S0"),
+                "decision": "learn:approve:%s" % a.approve, "by": "user",
+            })
+            p.store(idx, "learned_rules", learned)
+            p.store(idx, "proposed_rules", proposals)
+            p.store(idx, "decisions", decisions)
+            p.log(idx, "learn_approve", {"id": a.approve})
+        else:
+            if not a.reason:
+                raise PassportError("--supersede يتطلب --reason")
+            supersedes = sorted(set(a.supersede or []))
+            if not supersedes or any(i < 1 or i > len(corrections) for i in supersedes):
+                raise PassportError("--supersede يتطلب أرقام تصحيحات موجودة")
+            if any(i not in active_correction_indices(corrections) for i in supersedes):
+                raise PassportError("لا يمكن استبدال تصحيح مرفوض أو مستبدل سابقاً", 1)
+            corrections.append({
+                "t": now(), "kind": "supersede", "supersedes": supersedes,
+                "reason": a.reason, "accepted": True,
+            })
+            p.store(idx, "corrections_log", corrections)
+            p.log(idx, "learn_supersede", {"entries": supersedes})
+        p.save_index(idx)
+    print("تم تحديث سجل التعلم.")
+
+
+def cmd_review_log(p, a):
+    with lock(p.root):
+        idx = p.index()
+        entry = {
+            "t": now(), "action": "review",
+            "detail": {"isolated": a.isolated == "true", "disclaimer": (
+                "هذه المراجعة أُجريت في المحادثة نفسها وليست مراجعة معزولة."
+                if a.isolated == "false" else "استُخدم وكيل مراجعة معزول."
+            )},
+        }
+        log = p.load("audit_log")
+        log.append(entry)
+        p.store(idx, "audit_log", log)
+        p.save_index(idx)
+    print("سُجّلت المراجعة (isolated=%s)." % str(a.isolated).lower())
+
+
 def cmd_draft(p, a):
     if a.sub == "list":
         print(json.dumps(p.index()["drafts"], ensure_ascii=False, indent=1)); return
     if not NAME_OK.match(a.name or ""):
         raise PassportError("اسم مسودة غير صالح")
+    if a.sub == "save" and not a.file:
+        raise PassportError("draft save يتطلب --file")
     with lock(p.root):
         idx = p.index()
         if a.sub == "save":
@@ -428,6 +647,12 @@ def validate(p):
         meta = idx.get("fragments", {}).get(n)
         path = p.root / (n + ".json")
         if not meta:
+            if n in ("proposed_rules", "session_state"):
+                loaded[n] = {} if FRAGMENTS[n] is dict else []
+                continue
+            if n == "request_log":
+                loaded[n] = []
+                continue
             errs.append("شظية غائبة من الفهرس: " + n); continue
         if not path.exists():
             errs.append("ملف الشظية مفقود: %s.json" % n); continue
@@ -487,7 +712,7 @@ def validate(p):
                     errs.append("مصدر %s verified لم يجتز فحوصاً ناجحة: %s" % (sid, "، ".join(missing_checks)))
             for why in policy_problems(s):
                 errs.append("مصدر %s verified يخالف سياسة المصادر: %s" % (sid, why))
-    for frag in ("sources", "claims", "lit_cards", "learned_rules"):
+    for frag in ("sources", "claims", "lit_cards", "learned_rules", "proposed_rules"):
         for k, v in list(loaded.get(frag, {}).items()):
             if not isinstance(v, dict):
                 errs.append("%s[%s] ليس كائناً" % (frag, k))
@@ -517,6 +742,16 @@ def validate(p):
     for lid, r in loaded.get("learned_rules", {}).items():
         if not r.get("approved_by_user"):
             errs.append("قاعدة متعلَّمة %s بلا موافقة الباحث (approved_by_user)" % lid)
+    active_corrections = active_correction_indices(loaded.get("corrections_log", []))
+    for rid, rule in loaded.get("proposed_rules", {}).items():
+        if not isinstance(rule, dict):
+            errs.append("قاعدة مقترحة %s ليست كائناً" % rid)
+            continue
+        if rule.get("approved_by_user") is not False:
+            errs.append("قاعدة مقترحة %s يجب أن تبقى غير مفعّلة" % rid)
+        evidence = rule.get("evidence", [])
+        if any(not isinstance(number, int) or number not in active_corrections for number in evidence):
+            errs.append("قاعدة مقترحة %s تعتمد تصحيحات مرفوضة أو مستبدلة" % rid)
     for cid, c in loaded.get("lit_cards", {}).items():
         if c.get("source_id") not in src:
             errs.append("بطاقة دراسة %s بمصدر غير موجود" % cid)
@@ -568,6 +803,7 @@ def cmd_pack(p, a):
         raise PassportError("الجواز غير صالح؛ أصلحه أو استعمل --force", 1)
     idx = p.index()
     out = pathlib.Path(a.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
         z.write(p.ipath, "index.json")
         for n in FRAGMENTS:
@@ -578,7 +814,54 @@ def cmd_pack(p, a):
             f = p.root / d["file"]
             if f.exists():
                 z.write(f, d["file"])
+        review_root = p.root / "reviews"
+        if review_root.is_dir():
+            for f in sorted(review_root.rglob("*.json")):
+                if f.is_file() and not f.is_symlink():
+                    member = f.relative_to(p.root).as_posix()
+                    if safe_member(member):
+                        z.write(f, member)
     print("حُزم:", out, "(%d بايت)" % out.stat().st_size)
+
+
+def cmd_restore(p, a):
+    target = pathlib.Path(a.dir).resolve()
+    if target.exists() and any(target.iterdir()):
+        raise PassportError("مجلد الاستعادة غير فارغ؛ اختر مجلداً جديداً", 1)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    staging = pathlib.Path(tempfile.mkdtemp(prefix=".passport-restore-", dir=str(target.parent)))
+    try:
+        with zipfile.ZipFile(a.zip) as archive:
+            names = archive.namelist()
+            bad = [name for name in names if not safe_member(name)]
+            if bad or len(names) != len(set(names)):
+                raise PassportError("الأرشيف يحتوي أسماء غير مسموحة أو مكررة: %s" % bad[:5], 1)
+            for name in names:
+                info = archive.getinfo(name)
+                if info.external_attr >> 16 & 0o170000 == 0o120000:
+                    raise PassportError("روابط رمزية غير مسموحة في الأرشيف: " + name, 1)
+                if name.endswith("/"):
+                    continue
+                dest = (staging / name).resolve()
+                if staging.resolve() not in dest.parents:
+                    raise PassportError("مسار خارج مجلد الاستعادة: " + name, 1)
+            for name in names:
+                if name.endswith("/"):
+                    continue
+                atomic_write(staging / name, archive.read(name))
+        restored = Passport(staging)
+        errs, _ = validate(restored)
+        if errs:
+            raise PassportError("الأرشيف لا يجتاز التحقق: " + "؛ ".join(errs[:5]), 1)
+        if target.exists():
+            target.rmdir()
+        os.replace(staging, target)
+    except zipfile.BadZipFile as exc:
+        raise PassportError("ملف الأرشيف تالف أو ليس ZIP صالحاً: %s" % exc, 1)
+    finally:
+        if staging.exists():
+            shutil.rmtree(staging)
+    print("استُعيد الجواز إلى", target, "ثم اجتاز validate.")
 
 
 def safe_member(name):
@@ -587,6 +870,11 @@ def safe_member(name):
     if name == "index.json":
         return True
     if re.fullmatch(r"[a-z_]+\.json", name) and name[:-5] in FRAGMENTS:
+        return True
+    parts = pathlib.PurePosixPath(name).parts
+    if (len(parts) == 3 and parts[0] == "reviews"
+            and re.fullmatch(r"[0-9a-f]{32}", parts[1])
+            and parts[2] in ("critic.json", "integrity.json", "verifier.json")):
         return True
     return bool(re.fullmatch(r"drafts/[\w\u0600-\u06FF.\-]{1,100}\.md", name))
 
@@ -628,22 +916,37 @@ def main():
     study_type.add_argument("--study-type", dest="type", choices=["quantitative", "qualitative", "mixed", "theoretical"])
     s.add_argument("--discipline")
     sp.add_parser("show")
-    s = sp.add_parser("meta"); s.add_argument("--set", action="append")
+    s = sp.add_parser("meta"); s.add_argument("--set", action="append"); s.add_argument("--archive-dir", default="outputs")
     s = sp.add_parser("read"); s.add_argument("frag"); s.add_argument("--key")
     s = sp.add_parser("write"); s.add_argument("frag"); s.add_argument("--key", required=True); s.add_argument("--value", required=True); s.add_argument("--expect-version", type=int)
     s = sp.add_parser("del"); s.add_argument("frag"); s.add_argument("--key", required=True); s.add_argument("--expect-version", type=int)
     s = sp.add_parser("append"); s.add_argument("frag"); s.add_argument("--value", required=True); s.add_argument("--expect-version", type=int)
-    s = sp.add_parser("draft"); s.add_argument("sub", choices=["save", "list", "get"]); s.add_argument("name", nargs="?"); s.add_argument("--file"); s.add_argument("--note"); s.add_argument("--version", type=int)
+    s = sp.add_parser("request"); s.add_argument("sub", choices=["add", "list"])
+    s.add_argument("--title"); s.add_argument("--details"); s.add_argument("--status", default="open")
+    s = sp.add_parser("draft"); s.add_argument("sub", choices=["save", "list", "get"]); s.add_argument("name", nargs="?"); s.add_argument("--file", required=False); s.add_argument("--note"); s.add_argument("--version", type=int)
     sp.add_parser("validate")
     s = sp.add_parser("rehash"); s.add_argument("--confirm", action="store_true")
     s = sp.add_parser("pack"); s.add_argument("out"); s.add_argument("--force", action="store_true")
     s = sp.add_parser("unpack"); s.add_argument("zip"); s.add_argument("--force", action="store_true")
     s.add_argument("--dir", dest="dir", required=True)
+    s = sp.add_parser("restore"); s.add_argument("zip"); s.add_argument("--dir", required=True)
+    s = sp.add_parser("learn")
+    group = s.add_mutually_exclusive_group(required=True)
+    group.add_argument("--propose")
+    group.add_argument("--approve")
+    group.add_argument("--supersede", type=int, nargs="+")
+    s.add_argument("--rule")
+    s.add_argument("--scope")
+    s.add_argument("--evidence", action="append", default=[])
+    s.add_argument("--reason")
+    s = sp.add_parser("review-log"); s.add_argument("--isolated", choices=["true", "false"], required=True)
     a = ap.parse_args()
     # unpack يستعمل --dir كمجلد هدف لا كمجلد الجواز
-    p = Passport(a.dir if a.cmd != "unpack" else ".")
-    fn = {"init": cmd_init, "show": cmd_show, "meta": cmd_meta, "read": cmd_read, "write": cmd_write, "del": cmd_del, "append": cmd_append,
-          "draft": cmd_draft, "validate": cmd_validate, "rehash": cmd_rehash, "pack": cmd_pack, "unpack": cmd_unpack}[a.cmd]
+    p = Passport(a.dir if a.cmd not in ("unpack", "restore") else ".")
+    fn = {"init": cmd_init, "show": cmd_show, "meta": cmd_meta, "read": cmd_read, "write": cmd_write, "del": cmd_del, "append": cmd_append, "request": cmd_request,
+          "draft": cmd_draft, "learn": cmd_learn, "review-log": cmd_review_log,
+          "validate": cmd_validate, "rehash": cmd_rehash, "pack": cmd_pack,
+          "unpack": cmd_unpack, "restore": cmd_restore}[a.cmd]
     try:
         return fn(p, a) or 0
     except PassportError as e:

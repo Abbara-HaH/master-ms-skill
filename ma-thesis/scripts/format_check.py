@@ -33,7 +33,7 @@ def norm(t):
     t = DIAC.sub("", t)
     for a in "أإآٱ":
         t = t.replace(a, "ا")
-    return t.replace("ى", "ي")
+    return t.replace("ى", "ي").translate(str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789"))
 
 
 def words(t):
@@ -74,8 +74,10 @@ class Rep:
 
 def check_title(text, title, rep):
     if not title:
-        m = re.search(r"^#\s+(.+)$", text, re.M)
-        title = m.group(1).strip() if m else None
+        headings = re.findall(r"^#\s+(.+)$", text, re.M)
+        first_heading = headings[0].strip() if headings else None
+        title = (first_heading if first_heading
+                 and not norm(first_heading).startswith("الفصل ") else None)
     if not title:
         rep.add("WARN", "العنوان", "لم يُعثر على عنوان (سطر # أو --title)", "G05:357"); return
     n = len(words(title))
@@ -153,6 +155,150 @@ def check_chapters(text, rep):
             break
 
 
+def _heading_number_and_title(heading):
+    """Return a leading numeric heading label and its normalized title."""
+    m = re.match(r"^\s*(\d+(?:\.\d+)*)\s*[.)،:：\-–—]?\s*(.*)$", heading)
+    if not m:
+        return None, norm(heading).replace("ة", "ه").strip(" :-–—")
+    return m.group(1), norm(m.group(2)).replace("ة", "ه").strip(" :-–—")
+
+
+def _heading_matches(title, aliases):
+    return any(
+        title == normalized or title.startswith(normalized + " ")
+        for alias in aliases
+        for normalized in [norm(alias).replace("ة", "ه").strip()]
+    )
+
+
+def check_outline_structure(text, rep):
+    """Check the guide's numbered chapter-one items and chapter-two sections."""
+    headings = []
+    for line_no, line in enumerate(text.splitlines()):
+        m = re.match(r"^(#{1,6})\s+(.*)$", line)
+        if m:
+            headings.append((line_no, len(m.group(1)), m.group(2).strip()))
+
+    chapters = []
+    chapter_names = {"الاول": 1, "الثاني": 2, "الثالث": 3, "الرابع": 4, "الخامس": 5}
+    for i, (line_no, level, title) in enumerate(headings):
+        normalized = norm(title).replace("ة", "ه")
+        match = re.match(r"^\s*الفصل\s+([^\s:：]+)", normalized)
+        if match and match.group(1) in chapter_names:
+            end = len(headings)
+            for j in range(i + 1, len(headings)):
+                if headings[j][1] <= level:
+                    end = j
+                    break
+            children = [h for h in headings[i + 1:end] if h[1] == level + 1]
+            chapters.append((chapter_names[match.group(1)], line_no, children))
+
+    warnings = []
+    first = next((children for number, _, children in chapters if number == 1), None)
+    if first is not None:
+        expected = [
+            ("مقدمة البحث", "مقدمة"),
+            ("مشكلة البحث", "المشكلة"),
+            ("أهمية البحث", "أهمية"),
+            ("أهداف البحث", "الأهداف"),
+            ("أسئلة البحث", "تساؤلات البحث", "أسئلة"),
+            ("متغيرات البحث", "متغيرات"),
+            ("فرضيات البحث", "فرضيات"),
+            ("حدود البحث", "حدود الدراسة", "حدود"),
+            ("مصطلحات البحث", "المصطلحات", "مصطلحات"),
+        ]
+        observed_numbers = []
+        observed_positions = []
+        missing = []
+        for index, aliases in enumerate(expected, 1):
+            found = next(
+                ((position, number, title) for position, h in enumerate(first)
+                 for number, title in [_heading_number_and_title(h[2])]
+                 if _heading_matches(title, aliases)),
+                None,
+            )
+            if found is None:
+                missing.append(aliases[0])
+                continue
+            position, number, _ = found
+            observed_positions.append(position)
+            observed_numbers.append((index, number))
+        if missing:
+            warnings.append("الفصل الأول: عناوين دليل المعهد غير الموجودة: " + "، ".join(missing))
+        if observed_positions != sorted(observed_positions):
+            warnings.append("الفصل الأول: ترتيب العناوين الداخلية لا يطابق ترتيب النموذج (3)")
+        wrong = ["%d←%s" % (expected_number, number or "بلا رقم")
+                 for expected_number, number in observed_numbers
+                 if number != str(expected_number)]
+        if wrong:
+            warnings.append("الفصل الأول: الترقيم الداخلي المتوقع 1–9؛ الفروق (المتوقع←الموجود): " + "، ".join(wrong))
+
+    second = next((children for number, _, children in chapters if number == 2), None)
+    if second is not None:
+        required = [
+            ("دراسات عربية", "الدراسات العربية"),
+            ("دراسات أجنبية", "الدراسات الأجنبية"),
+            ("التعقيب على الدراسات السابقة", "التعقيب"),
+            ("أوجه الإفادة من الدراسات السابقة", "أوجه الإفادة"),
+        ]
+        group_sections = []
+        observed_positions = []
+        missing = []
+        for index, aliases in enumerate(required, 1):
+            found = next(
+                ((position, h, _heading_number_and_title(h[2]))
+                 for position, h in enumerate(second)
+                 if _heading_matches(_heading_number_and_title(h[2])[1], aliases)),
+                None,
+            )
+            if found is None:
+                missing.append(aliases[0])
+            else:
+                position, heading, (number, title) = found
+                observed_positions.append(position)
+                if index <= 2:
+                    group_sections.append((heading, number, title))
+        if missing:
+            warnings.append("الفصل الثاني: عناوين النموذج المطلوبة (1–4) غير الموجودة: " + "، ".join(missing))
+        if observed_positions != sorted(observed_positions):
+            warnings.append("الفصل الثاني: ترتيب العناوين لا يطابق ترتيب النموذج (3)")
+        wrong = ["%d←%s" % (expected_number, number or "بلا رقم")
+                 for expected_number, aliases in enumerate(required, 1)
+                 for heading in second
+                 for number, title in [_heading_number_and_title(heading[2])]
+                 if _heading_matches(title, aliases) and number != str(expected_number)]
+        if wrong:
+            warnings.append("الفصل الثاني: الترقيم الداخلي المتوقع 1–4؛ الفروق (المتوقع←الموجود): " + "، ".join(wrong))
+
+        for heading, number, title in group_sections:
+            start = heading[0] + 1
+            end = len(text.splitlines())
+            for line_no, level, _ in headings:
+                if line_no > heading[0] and level <= heading[1]:
+                    end = line_no
+                    break
+            body = "\n".join(text.splitlines()[start:end])
+            study_paragraphs = [
+                p for p in re.split(r"\n\s*\n", body)
+                if len(words(strip_md(p))) >= 25
+            ]
+            if study_paragraphs:
+                numbers = []
+                for paragraph in study_paragraphs:
+                    first_line = re.sub(r"[*_`]", "", paragraph.strip().splitlines()[0]).strip()
+                    m = re.match(r"^(\d+)\s*[.)\-–]\s+", first_line)
+                    numbers.append(int(m.group(1)) if m else None)
+                expected_numbers = list(range(1, len(study_paragraphs) + 1))
+                if numbers != expected_numbers:
+                    label = "دراسات عربية" if "عربيه" in title else "دراسات أجنبية"
+                    warnings.append("%s: رقّم كل دراسة على حدة من الأقدم إلى الأحدث (الموجود: %s)" %
+                                    (label, "، ".join(str(n) if n is not None else "بلا رقم" for n in numbers)))
+
+    rep.add("WARN" if warnings else "OK", "ترقيم الأقسام",
+            "؛ ".join(warnings) if warnings else "ترقيم الفصلين الأول والثاني وعناوينهما يطابق نموذج الدليل",
+            "نموذج (3)، G09")
+
+
 def check_plan(text, rep):
     secs = [norm(h) for l, h, b in sections(text)]
     pos = []
@@ -194,7 +340,10 @@ def check_tables_figures(text, rep):
 
 
 def check_quotes(text, rep):
-    t = re.sub(r"^\s*\|.*$", "", text, flags=re.M)
+    ref = next((s for s in sections(text)
+                if norm(s[1]).strip(" .0123456789") in ("المراجع", "قائمة المراجع")), None)
+    t = text if not ref else text.replace(ref[2], "")
+    t = re.sub(r"^\s*\|.*$", "", t, flags=re.M)
     bad_page, too_long = [], []
     for m in QUOTE.finditer(t):
         q = next(g for g in m.groups() if g)
@@ -203,7 +352,10 @@ def check_quotes(text, rep):
         tail = t[m.end(): m.end() + 60]
         if len(words(q)) >= LIMITS["quote_words"]:
             too_long.append(q[:40])
-        if not re.search(r"\(\s*ص\s*\d|[،,]\s*\d{1,4}\s*\)|\(\s*[^()]*?(?:19|20)\d{2}[،,]\s*\d", tail):
+        if not re.search(
+            r"\(\s*ص\s*\d|(?:19|20)\d{2}\s*[،,]\s*(?:ص\s*)?\d+",
+            tail,
+        ):
             bad_page.append(q[:40])
     rep.add("ERROR" if bad_page else "OK", "الاقتباسات", "%d اقتباس بلا رقم صفحة" % len(bad_page) + ((": " + "؛ ".join(bad_page[:3])) if bad_page else ""), "G14:1339")
     rep.add("ERROR" if too_long else "OK", "الاقتباسات", "%d اقتباس ≥ %d كلمة (H5)" % (len(too_long), LIMITS["quote_words"]), "H5 [قاعدة الأداة]")
@@ -238,20 +390,30 @@ def check_refs(text, rep):
 
 
 def check_citation_section_rules(text, rep):
-    """H13/H14/H15: يمنع الاستشهادات في الأقسام المحميّة وتكرار المصدر نفسه داخل فقرة قصيرة."""
-    protected = ("مشكلة", "المشكلة", "مقدمة", "المقدمة", "الاهمية", "الأهمية", "اهداف", "الأهداف", "اسئلة", "الأسئلة",
-                 "فرضيات", "الفرضيات", "الحدود", "حدود", "الخاتمة", "التوصيات", "ملخص")
+    """H13/H14/H15: exact heading classes avoid catching unrelated subsections."""
+    protected = (
+        ("مشكله البحث", "مشكله الدراسه", "المشكله"),
+        ("اهداف البحث", "اهداف الدراسه", "الاهداف"),
+        ("اسئله البحث", "تساؤلات البحث", "اسئله الدراسه", "الاسئله"),
+        ("فرضيات البحث", "فرضيات الدراسه", "الفرضيات"),
+        ("حدود البحث", "حدود الدراسه"),
+        ("الخاتمه", "الخاتمه العامه", "خاتمه البحث", "خاتمه الدراسه"),
+        ("التوصيات", "مقترحات البحث", "مقترحات الدراسه"),
+        ("الملخص", "ملخص", "ملخص الدراسه", "ملخص البحث"),
+    )
     found = []
     repeated = []
 
     for level, heading, body in sections(text):
-        hn = norm(heading)
-        if any(name in hn for name in protected):
+        _, hn = _heading_number_and_title(heading)
+        if any(_heading_matches(hn, aliases) for aliases in protected):
             citation_count = len(CIT.findall(body)) + len(NARR.findall(body))
             if citation_count:
                 found.append("%s: %d" % (heading, citation_count))
 
-    for para in re.split(r"\n\s*\n", re.sub(r"^#{1,6}\s.*$", "", text, flags=re.M)):
+    body = re.sub(r"^#{1,6}\s.*$", "", text, flags=re.M)
+    paragraphs = re.split(r"\n\s*\n|\n(?=\s*[-*+]\s|\s*\d+[.)]\s)", body)
+    for para in paragraphs:
         if not para.strip():
             continue
         if len(words(para)) > 150:
@@ -437,7 +599,8 @@ def main():
     elif a.kind == "abstract":
         check_abstract(text, rep)
     else:
-        check_chapters(text, rep); check_abstract(text, rep); check_tables_figures(text, rep)
+        check_chapters(text, rep); check_outline_structure(text, rep)
+        check_abstract(text, rep); check_tables_figures(text, rep)
         check_quotes(text, rep); check_refs(text, rep)
         check_citation_section_rules(text, rep)
     if a.registry:

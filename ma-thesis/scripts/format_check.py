@@ -390,7 +390,7 @@ def check_refs(text, rep):
 
 
 def check_citation_section_rules(text, rep):
-    """H13/H14/H15: exact heading classes avoid catching unrelated subsections."""
+    """H13/H14/H15/H19: check protected sections and chapter-one citations."""
     protected = (
         ("مشكله البحث", "مشكله الدراسه", "المشكله"),
         ("اهداف البحث", "اهداف الدراسه", "الاهداف"),
@@ -403,6 +403,18 @@ def check_citation_section_rules(text, rep):
     )
     found = []
     repeated = []
+    chapter_one_citations = 0
+    in_chapter_one = False
+
+    for line in text.splitlines():
+        heading_match = re.match(r"^#{1,6}\s+(.*)$", line)
+        if heading_match:
+            title = norm(heading_match.group(1)).replace("ة", "ه").strip()
+            chapter_match = re.match(r"^الفصل\s+(الاول|1)(?:\s|[:：.]|$)", title)
+            if re.match(r"^الفصل\s+", title):
+                in_chapter_one = bool(chapter_match)
+        if in_chapter_one:
+            chapter_one_citations += len(CIT.findall(line)) + len(NARR.findall(line))
 
     for level, heading, body in sections(text):
         _, hn = _heading_number_and_title(heading)
@@ -433,6 +445,11 @@ def check_citation_section_rules(text, rep):
     rep.add("ERROR" if found else "OK", "الأقسام بلا مراجع (H13)",
             ("استشهادات في أقسام محمية: " + "؛ ".join(found)) if found else "لا استشهادات في أقسام الباحث المحمية",
             "G06/G07/G08/G13؛ H13")
+    rep.add("WARN" if chapter_one_citations else "OK", "استشهادات الفصل الأول (H19)",
+            ("%d استشهاداً في الفصل الأول؛ راجع كل واحد، وأبقِه فقط إذا كان ضرورياً لتوثيق حقيقة أو رقم أو تعريف أو متطلب صريح من الدليل"
+             % chapter_one_citations)
+            if chapter_one_citations else "لا استشهادات في الفصل الأول",
+            "H19")
     rep.add("ERROR" if repeated else "OK", "تكرار المرجع في الفقرة (H14)",
             ("%d فقرة كررت مرجعاً بعينه" % len(repeated))
             + (("؛ أمثلة: " + " | ".join(repeated[:3])) if repeated else ""),

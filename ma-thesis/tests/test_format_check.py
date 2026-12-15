@@ -23,6 +23,30 @@ class CitationSectionRulesTests(unittest.TestCase):
         item = self.check_h13("# الفصل الأول\n## 1 مقدمة البحث\nخلفية موثقة (باحث، 2020، 5).")
         self.assertEqual(item["level"], "OK")
 
+    def test_chapter_one_citations_are_flagged_for_necessity_review(self):
+        report = Rep()
+        check_citation_section_rules(
+            "# الفصل الأول: الإطار المنهجي\n"
+            "## 1 مقدمة البحث\nخلفية عامة بلا توثيق.\n"
+            "## 2 مشكلة البحث\nصياغة الباحث للمشكلة.\n"
+            "# الفصل الثاني: دراسات سابقة\n"
+            "## دراسات عربية\nعرض دراسة (باحث، 2020، 5).\n",
+            report,
+        )
+        item = next(result for result in report.items if result["check"] == "استشهادات الفصل الأول (H19)")
+        self.assertEqual(item["level"], "OK")
+        report = Rep()
+        check_citation_section_rules(
+            "# الفصل الأول: الإطار المنهجي\n"
+            "## 1 مقدمة البحث\nخلفية موثقة (باحث، 2020، 5).\n"
+            "# الفصل الثاني: دراسات سابقة\n"
+            "## دراسات عربية\nعرض دراسة (كاتب، 2021، 8).\n",
+            report,
+        )
+        item = next(result for result in report.items if result["check"] == "استشهادات الفصل الأول (H19)")
+        self.assertEqual(item["level"], "WARN")
+        self.assertIn("1 استشهاداً", item["msg"])
+
     def test_problem_section_cannot_cite_a_source(self):
         item = self.check_h13("# الفصل الأول\n## 2 مشكلة البحث\nتستند المشكلة إلى (باحث، 2020، 5).")
         self.assertEqual(item["level"], "ERROR")

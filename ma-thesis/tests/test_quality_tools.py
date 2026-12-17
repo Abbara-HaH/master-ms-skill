@@ -764,6 +764,33 @@ class QualityToolsTests(unittest.TestCase):
         self.assertTrue(any(item["rule"].startswith("ضمير متكلم") for item in thesis["flags"]))
         self.assertFalse(any(item["rule"].startswith("ضمير متكلم") for item in instrument["flags"]))
 
+    def test_style_lint_flags_vague_association_but_not_specific_statistics(self):
+        rules = json.loads((SCRIPTS / "style_rules.json").read_text(encoding="utf-8"))
+        vague = style_lint.lint(
+            "# فقرة\nتوجد علاقة وثيقة بين المتغيرين.\n", rules
+        )
+        specific = style_lint.lint(
+            "# فقرة\nظهر ارتباط طردي دال إحصائياً بين المتغيرين في العينة.\n", rules
+        )
+        self.assertTrue(any(item["pattern"] == 14 for item in vague["flags"]))
+        self.assertFalse(any(item["pattern"] == 14 for item in specific["flags"]))
+
+    def test_style_lint_preserves_specific_source_limitations(self):
+        rules = json.loads((SCRIPTS / "style_rules.json").read_text(encoding="utf-8"))
+        source_limit = style_lint.lint(
+            "# حدود المصدر\nلم يذكر التقرير المنشور حجم العينة.\n"
+            "ولا تتوفر معلومات كافية في النص لتحديد الإجراء.\n"
+            "قد يرتبط المتغيران في هذا المجتمع.\n"
+            "وبناءً على المعلومات المتاحة في السجل، لا يمكن تقدير النسبة.\n",
+            rules,
+        )
+        ai_meta = style_lint.lint(
+            "# فقرة\nفي حدود معرفتي، بدأت الظاهرة في هذا العقد.\n", rules
+        )
+        self.assertFalse(any(item["pattern"] == 23 for item in source_limit["flags"]))
+        self.assertTrue(any(item["pattern"] == 23 and item["level"] == "red"
+                            for item in ai_meta["flags"]))
+
 
 if __name__ == "__main__":
     unittest.main()

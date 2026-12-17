@@ -41,7 +41,7 @@ claude plugin marketplace update master-ms-skill
 claude plugin update ma-thesis@master-ms-skill
 ```
 
-أو من داخل Claude Code افتح `/plugin`، حدّث سوق `master-ms-skill`، ثم من **Installed** اختر `ma-thesis` ← **Update now**. بعد نجاح التحديث نفّذ `/reload-plugins` أو ابدأ جلسة جديدة؛ النسخة الجديدة لا تُحمّل إلى الجلسة الحالية قبل إعادة التحميل. افحص النسخة المثبتة بـ`claude plugin list` ويجب أن تظهر `1.5.0`. إذا كان السوق مضافاً بفرع أو tag غير `main`، حدّث المرجع إلى `main` أو أعد إضافة السوق من `Abbara-HaH/master-ms-skill`.
+أو من داخل Claude Code افتح `/plugin`، حدّث سوق `master-ms-skill`، ثم من **Installed** اختر `ma-thesis` ← **Update now**. بعد نجاح التحديث نفّذ `/reload-plugins` أو ابدأ جلسة جديدة؛ النسخة الجديدة لا تُحمّل إلى الجلسة الحالية قبل إعادة التحميل. افحص النسخة المثبتة بـ`claude plugin list` ويجب أن تظهر `1.6.0`. إذا كان السوق مضافاً بفرع أو tag غير `main`، حدّث المرجع إلى `main` أو أعد إضافة السوق من `Abbara-HaH/master-ms-skill`.
 
 مدخل الإضافة العام هو `/ma-thesis:ma-thesis`. ويختار الأمر العام الوضع المطابق لطلب الباحث، ويقرأ مرحلة الجواز قبل كل خطوة. أثناء المسار الكامل يستخدم موجّه المراحل للانتقال المنضبط:
 
